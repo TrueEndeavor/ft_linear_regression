@@ -1,207 +1,107 @@
 import csv
 import math
-from pathlib import Path
 from model import predict_price, save_parameters
 
-
-DATA_FILE = Path(__file__).with_name("data.csv")
-
-# Hyperparameters: settings we choose before learning
-MILEAGE_SCALE = 100000
+# Settings we choose before learning
 LEARNING_RATE = 0.1
-TOLERANCE = 0.000001
-MAX_ITERATIONS = 100000
+MAX_STEPS = 100000
+TINY = 0.000001
+
+# Measure mileage in hundred-thousands of km: 240,000 km becomes 2.4
+# Small numbers keep the corrections small, so training does not explode
+KM_UNIT = 100000
 
 
-# STEP 1: Collect historical car prices
-def load_car_data():
-	cars = []
-
-	with open(DATA_FILE, "r") as file:
-		reader = csv.DictReader(file)
-
+def read_data(file_name):
+	kms = []
+	prices = []
+	with open(file_name, "r") as file:
+		reader = csv.reader(file)
+		next(reader)  # skip the header line: km,price
 		for row in reader:
-			mileage = float(row["km"])
-			actual_price = float(row["price"])
-
-			if not math.isfinite(mileage) or mileage < 0:
-				raise ValueError("Invalid mileage in dataset")
-
-			if not math.isfinite(actual_price) or actual_price < 0:
-				raise ValueError("Invalid price in dataset")
-
-			cars.append((mileage, actual_price))
-
-	if not cars:
-		raise ValueError("Dataset is empty")
-
-	return cars
+			kms.append(float(row[0]))
+			prices.append(float(row[1]))
+	return kms, prices
 
 
-# STEP 2: Make mileage numbers manageable
-def scale_car_data(cars):
-	scaled_cars = []
-
-	for mileage, actual_price in cars:
-		scaled_mileage = mileage / MILEAGE_SCALE
-		scaled_cars.append((scaled_mileage, actual_price))
-
-	return scaled_cars
-
-
-# STEP 3: Predict prices and measure our mistakes
-def calculate_price_differences(cars, theta0, theta1):
-	price_differences = []
-
-	for mileage, actual_price in cars:
-		predicted_price = predict_price(
-			mileage, theta0, theta1
-		)
-
-		price_difference = predicted_price - actual_price
-
-		price_differences.append(price_difference)
-
-	return price_differences
-
-
-# STEP 4: Judge our overall performance
-# Square the misses and calculate their average
-# This is the mean squared error (MSE): no 1/2 factor, so
-# sqrt(score) reads directly as the typical miss in euros
-def calculate_performance_score(price_differences):
-	total_squared_error = 0
-
-	for price_difference in price_differences:
-		squared_error = price_difference ** 2
-		total_squared_error += squared_error
-
-	num_cars = len(price_differences)
-
-	return total_squared_error / num_cars
-
-
-# STEP 5: Decide how to correct the height and tilt
-# This is our gradient descent calculation
-def calculate_adjustments(cars, price_differences):
-	total_price_difference = 0
-	total_weighted_difference = 0
-
-	num_cars = len(cars)
-
-	for i in range(num_cars):
-		scaled_mileage, actual_price = cars[i]
-		price_difference = price_differences[i]
-
-		# Information needed to adjust the height
-		total_price_difference += price_difference
-
-		# Information needed to adjust the tilt
-		total_weighted_difference += (
-			price_difference * scaled_mileage
-		)
-
-	# tmp_theta0 (height_adjustment): how much to move the line up or down
-	tmp_theta0 = LEARNING_RATE * (
-		total_price_difference / num_cars
-	)
-
-	# tmp_theta1 (tilt_adjustment): how much to change the slope
-	tmp_theta1 = LEARNING_RATE * (
-		total_weighted_difference / num_cars
-	)
-
-	return tmp_theta0, tmp_theta1
-
-
-# STEP 6: Learn through repeated adjustments
-def train_model(cars):
-
-	# Start without any knowledge
-	theta0 = 0.0
-	scaled_theta1 = 0.0
-
-	for iteration in range(1, MAX_ITERATIONS + 1):
-
-		# Measure our mistakes
-		price_differences = calculate_price_differences(
-			cars, theta0, scaled_theta1
-		)
-
-		# Judge our performance
-		performance_score = calculate_performance_score(
-			price_differences
-		)
-
-		if not math.isfinite(performance_score):
-			raise ValueError("Training is diverging")
-
-		# Decide how to correct our predictions
-		# tmp_theta0 = height_adjustment, tmp_theta1 = tilt_adjustment
-		tmp_theta0, tmp_theta1 = (
-			calculate_adjustments(cars, price_differences)
-		)
-
-		# Observe our learning progress
-		if iteration == 1 or iteration % 100 == 0:
-			print(
-				f"Iteration {iteration}: "
-				f"Score = {performance_score:.2f}"
-			)
-
-		# Check whether meaningful adjustments remain
-		if (
-			abs(tmp_theta0) < TOLERANCE
-			and abs(tmp_theta1) < TOLERANCE
-		):
-			print(f"Converged at iteration {iteration}")
-			return theta0, scaled_theta1
-
-		# Adjust both parameters simultaneously
-		theta0, scaled_theta1 = (
-			theta0 - tmp_theta0,
-			scaled_theta1 - tmp_theta1
-		)
-
-	# Reaching this line means we never converged
-	raise ValueError("Training did not converge")
-
-
-# Our complete learning story
 def main():
+	# 1. Read the cars we already know
 	try:
-		# Collect historical experience
-		cars = load_car_data()
+		kms, prices = read_data("data.csv")
+	except (OSError, ValueError, IndexError, StopIteration) as error:
+		print(f"Could not read data.csv: {error}")
+		return
 
-		# Make mileage manageable
-		scaled_cars = scale_car_data(cars)
+	m = len(kms)
+	if m == 0:
+		print("data.csv has no cars")
+		return
 
-		# Learn from our mistakes
-		theta0, scaled_theta1 = train_model(scaled_cars)
+	# 2. Change the unit: 240,000 km becomes 2.4
+	small_kms = []
+	for km in kms:
+		small_kms.append(km / KM_UNIT)
 
-		# Convert the slope back to price change per km
-		theta1 = scaled_theta1 / MILEAGE_SCALE
+	# 3. Before learning, we know nothing
+	theta0 = 0.0
+	theta1 = 0.0
+	learned = False
 
-		# Assess our final performance
-		price_differences = calculate_price_differences(
-			cars, theta0, theta1
-		)
+	# 4. Guess, measure the misses, correct, repeat
+	for step in range(MAX_STEPS):
+		sum_miss = 0.0
+		sum_miss_km = 0.0
+		for i in range(m):
+			miss = predict_price(small_kms[i], theta0, theta1) - prices[i]
+			sum_miss += miss
+			sum_miss_km += miss * small_kms[i]
 
-		performance_score = calculate_performance_score(
-			price_differences
-		)
+		# The subject's formulas
+		tmp_theta0 = LEARNING_RATE * sum_miss / m
+		tmp_theta1 = LEARNING_RATE * sum_miss_km / m
 
-		# Remember what we have learned
+		# Both tmps were computed from the same misses,
+		# so theta0 and theta1 are updated simultaneously
+		theta0 = theta0 - tmp_theta0
+		theta1 = theta1 - tmp_theta1
+
+		if step % 200 == 0:
+			print(f"step {step}: theta0 = {theta0:.2f}, theta1 = {theta1:.2f}")
+
+		# Stop when the corrections become tiny
+		if abs(tmp_theta0) < TINY and abs(tmp_theta1) < TINY:
+			print(f"Learned in {step + 1} steps")
+			learned = True
+			break
+
+	if not math.isfinite(theta0) or not math.isfinite(theta1):
+		print("Training exploded: try a smaller learning rate")
+		return
+	if not learned:
+		print("Warning: stopped before the corrections became tiny")
+
+	# 5. Back to real km: theta1 was "price per 100,000 km"
+	# theta0 stays the same, the price at 0 km is the same in any unit
+	theta1 = theta1 / KM_UNIT
+
+	# How wrong are we now? Average of the squared misses (MSE)
+	total = 0.0
+	for i in range(m):
+		miss = predict_price(kms[i], theta0, theta1) - prices[i]
+		total += miss * miss
+	mse = total / m
+
+	# 6. Remember what we learned
+	try:
 		save_parameters(theta0, theta1)
+	except OSError as error:
+		print(f"Could not save parameters: {error}")
+		return
 
-		print("\nTraining complete")
-		print(f"Number of cars: {len(cars)}")
-		print(f"Theta0: {theta0:.8f}")
-		print(f"Theta1: {theta1:.8f}")
-		print(f"Final score: {performance_score:.2f}")
-
-	except (OSError, ValueError, KeyError) as error:
-		print(f"Training failed: {error}")
+	print(f"theta0 = {theta0}")
+	print(f"theta1 = {theta1}")
+	print(f"Average squared miss (MSE): {mse:.2f}")
+	print(f"Typical miss: about {math.sqrt(mse):.0f} euros")
 
 
 if __name__ == "__main__":
